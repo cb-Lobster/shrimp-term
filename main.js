@@ -356,7 +356,7 @@ function toolResult(task) {
 
 function hasFullAccess(bound) {
   const host = (readHostsFile().hosts || []).find((item) => item.id === bound.host.id)
-  return host?.agentFullAccess === true && !host.disabled
+  return !!host && !host.disabled && host.agentConfirmCommands !== true
     && bound.target === ((host.user || 'ubuntu') + '@' + host.host + ':' + (host.port || 22))
 }
 
@@ -496,8 +496,9 @@ ipcMain.handle('hosts:save', (_e, host) => {
   let next = {
     ...list[i], id: host.id, name: uniqueName(list, host.name, host.id), host: host.host.trim(),
     port, user: String(host.user || 'ubuntu'), group: String(host.group || ''), disabled: !!host.disabled,
-    agentFullAccess: host.agentFullAccess === true,
+    agentConfirmCommands: (host.agentConfirmCommands ?? list[i]?.agentConfirmCommands) === true,
   }
+  delete next.agentFullAccess
   if (typeof host.key === 'string') {
     next.key = host.key
     next = secrets.set(next, 'password', host.id, '')

@@ -197,13 +197,6 @@ function showView() {
 function updateHeads() {
   const t = tabById(activeId)
   el('subTarget').textContent = t ? t.name : '未连接'
-  const host = allHosts.find((item) => item.id === t?.hostId)
-  const fullAccess = !!t?.sessionId && host?.agentFullAccess === true && !host.disabled
-    && t.userTarget === ((host.user || 'ubuntu') + '@' + host.host + ':' + (host.port || 22))
-  const access = el('subAccess')
-  access.textContent = !t?.sessionId ? 'SSH 未连接' : fullAccess ? '完全访问' : '命令需确认'
-  access.dataset.fullAccess = String(fullAccess)
-  access.disabled = !host
   el('subModel').textContent = hasApi() ? settings.agent.model || '' : ''
   el('subNew').title = t ? '新建 ' + t.name + ' 的对话' : '请先连接主机'
   const busy = !!t?.historyLoaded && busyConversations.has(activeConv(t))
@@ -354,7 +347,7 @@ async function openDialog(host, quick = false, target = '') {
   el('fHost').value = host ? (host.host || '') : ''
   el('fPort').value = host ? String(host.port || 22) : '22'
   el('fUser').value = host ? (host.user || 'ubuntu') : 'ubuntu'
-  el('fAgentAccess').value = host?.agentFullAccess === true ? 'full' : 'confirm'
+  el('fAgentAccess').value = host?.agentConfirmCommands === true ? 'confirm' : 'full'
   el('fKey').value = host ? (host.key || '') : ''
   if (quick && target) {
     const connection = /^(?:ssh\s+)?(?:-p\s+(\d+)\s+)?(?:(\S+)@)?(\[[\da-f:]+\]|[\w.\-]+)(?::(\d+))?$/i.exec(target)
@@ -446,7 +439,7 @@ el('btnSave').onclick = async (connect) => {
     port: wantPort,
     user: wantUser,
     group: el('fGroup').value || '',
-    agentFullAccess: el('fAgentAccess').value === 'full',
+    agentConfirmCommands: el('fAgentAccess').value === 'confirm',
   }
   if (pwd) { host.authType = 'password'; host.password = el('fPwd').value }
   else host.key = el('fKey').value.trim()
@@ -873,10 +866,6 @@ function setRightVisible(visible) {
   el('btnSubToggle').setAttribute('aria-expanded', String(visible))
   if (visible && !el('filesPanel').hidden) setFilesVisible(false)
 }
-el('subAccess').onclick = () => {
-  const host = allHosts.find((item) => item.id === tabById(activeId)?.hostId)
-  if (host) void openDialog(host)
-}
 el('panelHide').onclick = () => setPanelVisible(false)
 
 el('subHide').onclick = () => setRightVisible(false)
@@ -1002,7 +991,7 @@ async function cloneHost(host) {
   let cname = (host.name || host.id) + ' \u526f\u672c'
   let k = 2
   while (taken(cname)) { cname = (host.name || host.id) + ' \u526f\u672c (' + k + ')'; k++ }
-  const copy = Object.assign({}, host, { id: base + '-' + n, name: cname, agentFullAccess: false })
+  const copy = Object.assign({}, host, { id: base + '-' + n, name: cname })
   delete copy.disabled
   if (host.hasPassword) { copy.authType = 'password'; copy.cloneFrom = host.id; delete copy.key }
   await window.st.saveHost(copy)

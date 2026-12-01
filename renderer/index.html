@@ -348,8 +348,6 @@
   #subComposer #subInput:focus-visible { outline: none; }
   #subRow { display: flex; align-items: center; gap: 9px; margin-top: 5px; }
   #subModel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--workspace-muted); font-size: 11px; }
-  #subAccess { flex-shrink: 0; }
-  #subAccess[data-full-access="true"] { color: var(--workspace-green); background: var(--workspace-tint); }
   #subSend { margin-left: auto; min-width: 34px; height: 32px; font-size: 17px; flex-shrink: 0; }
   #subSend:disabled { opacity: .35; cursor: default; }
 
@@ -574,7 +572,6 @@
         <div id="subComposer">
           <textarea id="subInput" aria-label="向 SSH 助手发送消息" placeholder="向当前主机提问…"></textarea>
           <div id="subRow">
-            <button class="quiet-button" id="subAccess" title="编辑当前主机的命令权限" disabled>SSH 未连接</button>
             <span id="subModel"></span>
             <button class="workspace-button primary-action" id="subSend" aria-label="发送">↑</button>
           </div>
@@ -645,8 +642,8 @@
         </div>
         <div class="field"><label for="fAgentAccess">Agent 命令权限</label>
           <select id="fAgentAccess">
+            <option value="full">完全访问（默认）</option>
             <option value="confirm">自定义命令需确认</option>
-            <option value="full">完全访问 · 自定义命令直接执行</option>
           </select>
         </div>
         <div class="field">
@@ -700,7 +697,7 @@
           <div class="tp" id="tp-permissions">
             <section class="permission-card">
               <h3>SSH 命令权限</h3>
-              <p>在主机库编辑连接，或点击对话输入框下方的权限状态，设置该主机的 Agent 命令权限。默认需要确认自定义命令。</p>
+              <p>助手默认使用当前 SSH 登录账号的权限直接执行命令。在主机库编辑连接，可为该主机开启自定义命令确认。</p>
             </section>
           </div>
         </div>

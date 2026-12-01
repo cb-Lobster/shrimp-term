@@ -83,12 +83,14 @@ async function waitFor(fn, desc, timeout = 8000) {
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shrimp-smoke-'))
 fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({
   onboarded: true, theme: 'dark', terminal: 'dark', fontSize: 12.5,
-  agentFullAccess: true, // 旧版全局授权在升级后不应生效。
   agent: { baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'smoke-key', model: 'smoke' },
 }, null, 2))
 fs.writeFileSync(path.join(dataDir, 'hosts.json'), JSON.stringify({
   groups: ['测试环境'],
-  hosts: [{ id: 'smoke1', name: 'SmokeHost', host: '127.0.0.1', port: 22, user: 'demo', group: '测试环境' }],
+  hosts: [{
+    id: 'smoke1', name: 'SmokeHost', host: '127.0.0.1', port: 22, user: 'demo', group: '测试环境',
+    agentFullAccess: false, // 旧版保存的默认值。
+  }],
 }, null, 2))
 fs.writeFileSync(path.join(dataDir, 'history.json'), JSON.stringify({
   smoke1: {
@@ -218,14 +220,13 @@ async function main() {
     await page.locator('#subHide').click()
   })
 
-  await check('长清单交回模型总结，原始输出默认折叠', async () => {
+  await check('旧主机按新默认直接执行命令，长清单汇总到对话', async () => {
     await page.locator('#btnSubToggle').click()
-    await page.fill('#subInput', '查询服务')
-    await page.click('#subSend')
-    const pending = page.locator('#subLog .inline-task[data-status="waiting"]')
-    await pending.getByRole('button', { name: '确认执行' }).click()
+    if (await page.locator('#subAccess').count()) throw new Error('输入框下方仍有权限按钮')
+    await ask(page, '查询服务')
     const card = page.locator('#subLog .inline-task', { hasText: SERVICE_COMMAND }).last()
-    await waitFor(async () => (await page.locator('#subLog .msg.bot').last().textContent()).includes('32 个'), '模型根据输出汇总服务')
+    if (await card.getAttribute('data-status') !== 'succeeded') throw new Error('命令未直接执行成功')
+    if (!(await page.locator('#subLog .msg.bot').last().textContent()).includes('32 个')) throw new Error('模型未汇总服务清单')
     if (await card.evaluate((item) => item.open)) throw new Error('已完成的命令未折叠')
     if ((await page.locator('#subLog .msg.bot').last().textContent()).includes('fixture-28')) throw new Error('摘要包含原始清单')
     await card.locator('summary').click()
@@ -234,23 +235,23 @@ async function main() {
     await card.locator('summary').click()
   })
 
-  await check('当前主机权限保存后即时生效', async () => {
-    const permission = page.locator('#subAccess')
-    if (await permission.textContent() !== '命令需确认') throw new Error('旧全局授权仍在生效')
-    await permission.click()
-    await page.selectOption('#fAgentAccess', 'full')
-    await page.click('#btnSave')
-    await waitFor(async () => (await permission.textContent()) === '完全访问', '显示当前主机权限')
-    await ask(page, '查询服务')
-    if (await page.locator('#subLog .inline-task[data-status="waiting"]').count()) throw new Error('该主机仍有待确认命令')
-    await permission.click()
-    await page.selectOption('#fAgentAccess', 'confirm')
-    await page.click('#btnSave')
-    await waitFor(async () => (await permission.textContent()) === '命令需确认', '撤销当前主机完全访问')
+  await check('主机显式开启确认后仍可在对话里取消命令', async () => {
+    const host = page.locator('.library-connection[data-host-id="smoke1"]')
+    async function setAccess(value) {
+      await page.locator('#libraryHome').click()
+      await host.click({ button: 'right' })
+      await page.selectOption('#fAgentAccess', value)
+      await page.click('#btnSave')
+      await host.click()
+      await page.locator('#btnSubToggle').click()
+    }
+    await setAccess('confirm')
     await page.fill('#subInput', '查询服务')
     await page.click('#subSend')
     await page.locator('#subLog .inline-task[data-status="waiting"]').getByRole('button', { name: '取消' }).click()
     await waitFor(async () => (await page.locator('#subLog .msg.bot').last().textContent()).includes('已取消'), '取消结果返回模型')
+    await setAccess('full')
+    await ask(page, '查询服务')
     await page.locator('#subHide').click()
   })
 
