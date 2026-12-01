@@ -121,6 +121,15 @@ async function main() {
     await waitFor(async () => /ShrimpTerm v\d/.test(await page.title()), '标题含版本')
   })
 
+  await check('助手入口位于标题栏且可打开面板', async () => {
+    if (await page.locator('#titlebar #btnSubToggle').count() !== 1) throw new Error('标题栏中没有助手入口')
+    if (await page.locator('#toolbar #btnSubToggle').count() !== 0) throw new Error('助手入口仍留在终端工具栏')
+    await page.locator('#titlebar #btnSubToggle').click()
+    await waitFor(async () => !await page.locator('#right').evaluate((node) => node.classList.contains('hidden')), '助手面板打开')
+    await page.locator('#titlebar #btnSubToggle').click()
+    await waitFor(async () => await page.locator('#right').evaluate((node) => node.classList.contains('hidden')), '助手面板收起')
+  })
+
   await check('主机库可进入分组并切换列表', async () => {
     await page.getByRole('button', { name: '测试环境 1 台主机' }).click()
     await page.getByRole('button', { name: '切换列表视图' }).click()
