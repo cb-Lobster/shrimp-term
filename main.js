@@ -136,6 +136,28 @@ function writeHistoryAll(value) {
   writeJson(HISTORY_FILE, value)
 }
 
+function restoreConversationTasks(conversations, hostId) {
+  const byConversation = new Map(conversations.map((conversation) => [conversation.id, new Map()]))
+  for (const task of tasks.list()) {
+    if (task.hostId === hostId) byConversation.get(task.conversationId)?.set(task.id, task)
+  }
+  return conversations.map((conversation) => {
+    const remaining = byConversation.get(conversation.id)
+    const log = (conversation.log || []).filter((item) => item.cls !== 'thinking').map((item) => {
+      if (item.cls !== 'task' || !item.task) return item
+      const latest = remaining.get(item.task.id)
+      if (latest) {
+        remaining.delete(latest.id)
+        return { ...item, task: latest }
+      }
+      if (!['waiting', 'running'].includes(item.task.status)) return item
+      return { ...item, task: { ...item.task, status: 'unknown', error: '未找到这条命令的最终状态。' } }
+    })
+    for (const task of remaining.values()) log.push({ cls: 'task', task })
+    return { ...conversation, log }
+  })
+}
+
 ipcMain.handle('hist:get', (_e, key) => {
   const rec = readHistoryAll()[key]
   dlog('GET  ' + key + ' -> ' + histShape(rec))
@@ -143,7 +165,7 @@ ipcMain.handle('hist:get', (_e, key) => {
   // 新结构：一段会话下挂多段对话
   if (Array.isArray(rec.convs)) {
     return {
-      convs: rec.convs,
+      convs: restoreConversationTasks(rec.convs, rec.hostId || key),
       activeId: rec.activeId || null,
       hostId: rec.hostId || '',
       name: rec.name || '',
@@ -166,7 +188,7 @@ function trimAgentState(v) {
       title: c.title,
       createdAt: c.createdAt,
       updatedAt: c.updatedAt || c.createdAt || Date.now(),
-      log: (c.log || []).slice(-300),
+      log: (c.log || []).filter((item) => item.cls !== 'thinking').slice(-300),
       history: (c.history || []).slice(-80),
     }))
     meta.activeId = v.activeId
@@ -227,6 +249,8 @@ function send(event, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(event, payload)
 }
 
+const agentTurns = new Map()
+
 const sessions = createSessions({
   keyFile: path.join(DATA_DIR, 'known-hosts.json'), send, smoke: SMOKE,
   password: (host) => secrets.get(host, 'password', host.id),
@@ -249,7 +273,15 @@ const tasks = createTasks({
   file: path.join(DATA_DIR, 'tasks.json'), session: (id) => sessions.get(id),
   notify: (task) => send('agent:task', task),
   fakeRun: async (task, signal) => {
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    await new Promise((resolve) => {
+      const timer = setTimeout(finish, task.command === 'uptime' ? 3000 : 150)
+      function finish() {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', finish)
+        resolve()
+      }
+      signal.addEventListener('abort', finish, { once: true })
+    })
     const serviceNames = ['ssh', 'nginx', 'docker', 'cron',
       ...Array.from({ length: 28 }, (_, index) => 'fixture-' + (index + 1))]
     const stdout = task.command.startsWith('systemctl list-units')
@@ -285,7 +317,7 @@ function getJson(url, headers) {
   })
 }
 
-function postJson(url, body, headers) {
+function postJson(url, body, headers, signal) {
   return new Promise((resolve, reject) => {
     const u = new URL(url)
     const payload = Buffer.from(JSON.stringify(body), 'utf8')
@@ -297,12 +329,15 @@ function postJson(url, body, headers) {
         'content-length': payload.length,
       }, headers || {}),
       timeout: 120000,
+      signal,
     }, (res) => {
       let d = ''
       res.setEncoding('utf8')
+      res.on('error', reject)
       res.on('data', (c) => { d += c })
       res.on('end', () => {
-        try { resolve(JSON.parse(d)) } catch (e) { reject(new Error('bad json: ' + d.slice(0, 300))) }
+        if (res.statusCode >= 400) return reject(new Error('模型接口返回 HTTP ' + res.statusCode + '。'))
+        try { resolve(JSON.parse(d)) } catch { reject(new Error('模型接口返回了无效的 JSON。')) }
       })
     })
     req.on('error', reject)
@@ -360,19 +395,39 @@ function hasFullAccess(bound) {
     && bound.target === ((host.user || 'ubuntu') + '@' + host.host + ':' + (host.port || 22))
 }
 
-async function runAgent({ text, sessionId, conversationId, history } = {}) {
+async function runAgent({ text, sessionId, conversationId, history, turnId } = {}) {
   const bound = sessions.get(sessionId)
   if (!bound) return { error: '当前 SSH 连接已断开。' }
   if (typeof text !== 'string' || !text.trim() || text.length > 12_000
-      || typeof conversationId !== 'string' || !conversationId || conversationId.length > 160) {
+      || typeof conversationId !== 'string' || !conversationId || conversationId.length > 160
+      || typeof turnId !== 'string' || !turnId || turnId.length > 160) {
     return { error: '问题或对话标识无效。' }
   }
+  if (agentTurns.has(turnId)) return { error: '这轮请求已在处理。' }
+  const controller = new AbortController()
+  agentTurns.set(turnId, controller)
+  try {
+    return await runAgentTurn(bound, { text, conversationId, history }, controller.signal)
+  } catch (error) {
+    if (controller.signal.aborted) return { stopped: true }
+    throw error
+  } finally {
+    agentTurns.delete(turnId)
+  }
+}
+
+async function runAgentTurn(bound, { text, conversationId, history }, signal) {
+  const sessionId = bound.id
   const smokeModelUrl = SMOKE && process.env.SHRIMP_SMOKE_MODEL_URL
   if (SMOKE && !smokeModelUrl) return { error: '未配置冒烟测试模型。' }
   const cfg = readSettings().agent
   const key = agentKey(cfg)
   if (!key) return { error: '请先在设置中填写 Agent API Key。' }
   const baseUrl = String(smokeModelUrl || cfg.baseUrl).replace(/\/+$/, '')
+  // Keep DeepSeek tool calls compatible with the stored user/assistant history.
+  const providerOptions = new URL(baseUrl).origin === 'https://api.deepseek.com'
+    ? { thinking: { type: 'disabled' } }
+    : {}
   const messages = [{ role: 'system', content: SYSTEM_PROMPT }]
   if (Array.isArray(history)) {
     for (const entry of history.slice(-8)) {
@@ -384,10 +439,12 @@ async function runAgent({ text, sessionId, conversationId, history } = {}) {
   messages.push({ role: 'user', content: text })
 
   for (let round = 0; round <= 4; round++) {
+    signal.throwIfAborted()
     const summarize = round === 4
     const result = await postJson(baseUrl + '/chat/completions', {
-      model: cfg.model, messages, tools: TOOLS, tool_choice: summarize ? 'none' : 'auto', max_tokens: 2000,
-    }, { authorization: 'Bearer ' + key })
+      model: cfg.model, messages, tools: TOOLS, tool_choice: summarize ? 'none' : 'auto', max_tokens: 2000, ...providerOptions,
+    }, { authorization: 'Bearer ' + key }, signal)
+    signal.throwIfAborted()
     if (sessions.get(sessionId) !== bound) return { error: '提交问题时的 SSH 连接已断开。' }
     const msg = result?.choices?.[0]?.message
     if (!msg) return { error: '模型接口没有返回有效回复。请检查 API 设置。' }
@@ -396,6 +453,7 @@ async function runAgent({ text, sessionId, conversationId, history } = {}) {
     if (summarize) return { reply: '本轮已达到命令执行上限，已完成的结果可在对话的命令卡片中查看。' }
     messages.push({ role: 'assistant', content: msg.content || '', tool_calls: calls })
     for (const [index, call] of calls.entries()) {
+      signal.throwIfAborted()
       if (index >= 4) {
         messages.push({ role: 'tool', tool_call_id: call.id, content: '本轮命令调用数已达上限，此命令未执行。' })
         continue
@@ -407,7 +465,7 @@ async function runAgent({ text, sessionId, conversationId, history } = {}) {
       const query = toolName === 'inspect_host' && readOnlyCommand(args.query)
       let output = '无效的操作参数。'
       if (query) {
-        const task = await tasks.create(bound, conversationId, query, '内置只读查询', true)
+        const task = await tasks.create(bound, conversationId, query, '内置只读查询', true, signal)
         output = toolResult(task)
       }
       if (toolName === 'propose_command' && typeof args.command === 'string'
@@ -417,7 +475,7 @@ async function runAgent({ text, sessionId, conversationId, history } = {}) {
         if (/\b(?:sudo\s+-\S*S|su|vim?|nano|top|htop)\b/.test(command)) {
           output = '后台通道不支持交互式输入。'
         } else {
-          const submitted = await tasks.create(bound, conversationId, command, args.note.trim().slice(0, 300), hasFullAccess(bound))
+          const submitted = await tasks.create(bound, conversationId, command, args.note.trim().slice(0, 300), hasFullAccess(bound), signal)
           output = toolResult(submitted.status === 'waiting' ? await tasks.wait(submitted.id) : submitted)
         }
       }
@@ -560,7 +618,6 @@ ipcMain.handle('app:copy', (_e, text) => {
   clipboard.writeText(text)
 })
 
-ipcMain.handle('agent:tasks', () => tasks.list())
 ipcMain.handle('agent:confirm', (_e, id) => tasks.confirm(id))
 ipcMain.handle('agent:cancel', (_e, id) => tasks.cancel(id))
 ipcMain.handle('agent:clear', (_e, hostId, convId) => tasks.clear(hostId, convId))
@@ -599,6 +656,9 @@ ipcMain.handle('agent:test', async (_e, cfg) => {
 ipcMain.handle('app:info', () => ({ version: app.getVersion(), build: BUILD_INFO }))
 
 ipcMain.handle('agent:ask', async (_e, req) => runAgent(req))
+ipcMain.handle('agent:stop', (_e, turnId) => {
+  agentTurns.get(turnId)?.abort()
+})
 
 app.whenReady().then(() => {
   createWindow()

@@ -42,7 +42,7 @@ contextBridge.exposeInMainWorld('st', {
   appInfo: () => ipcRenderer.invoke('app:info'),
 
   ask: (req) => ipcRenderer.invoke('agent:ask', req),
-  tasks: () => ipcRenderer.invoke('agent:tasks'),
+  stopAgent: (id) => ipcRenderer.invoke('agent:stop', id),
   confirmTask: (id) => ipcRenderer.invoke('agent:confirm', id),
   cancelTask: (id) => ipcRenderer.invoke('agent:cancel', id),
   clearTasks: (hostId, conversationId) => ipcRenderer.invoke('agent:clear', hostId, conversationId),

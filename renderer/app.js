@@ -24,7 +24,7 @@ const mirrorTargets = new Set()
 let activeWorkspace = null
 let activeId = null
 let fontSize = 12.5
-const busyConversations = new Set()
+const busyConversations = new Map()
 
 const TERM_THEMES = {
   dark: {
@@ -199,12 +199,15 @@ function updateHeads() {
   el('subTarget').textContent = t ? t.name : '未连接'
   el('subModel').textContent = hasApi() ? settings.agent.model || '' : ''
   el('subNew').title = t ? '新建 ' + t.name + ' 的对话' : '请先连接主机'
-  const busy = !!t?.historyLoaded && busyConversations.has(activeConv(t))
-  el('subSend').disabled = busy
+  const turn = t?.historyLoaded && busyConversations.get(activeConv(t))
+  el('subSend').hidden = !!turn
+  el('subStop').hidden = !turn
+  el('subStop').disabled = !!turn?.stopping
+  el('subStop').textContent = turn?.stopping ? '正在停止…' : '停止本轮'
   const why = !t?.sessionId ? '请先连接主机' : !t.historyLoaded ? '正在载入对话' : !hasApi() ? '请在设置中填写 API Key' : ''
-  el('subSend').title = busy ? '正在获取回复' : why || '发送（Enter）'
+  el('subSend').title = why || '发送（Enter）'
   el('subInput').placeholder = why || '向当前主机提问…'
-  el('subInput').disabled = busy
+  el('subInput').disabled = !!turn
   el('connectionState').textContent = t ? t.userTarget + ' · ' + (t.pending ? '连接中' : t.sessionId ? '已连接' : '已断开') : '未连接'
   el('connectionState').dataset.connected = String(!!t?.sessionId)
   el('terminalTarget').textContent = t?.userTarget || ''
@@ -627,7 +630,8 @@ async function askSub() {
 
   const conv = activeConv(pane)
   if (busyConversations.has(conv)) return
-  busyConversations.add(conv)
+  const turn = { id: crypto.randomUUID(), stopping: false }
+  busyConversations.set(conv, turn)
   input.value = ''
   conv.log.push({ cls: 'me', text })
   if (conv.title === '新对话') conv.title = convTitleFrom(conv.log, pane.name)
@@ -640,8 +644,9 @@ async function askSub() {
 
   try {
     const result = await window.st.ask({
-      text, sessionId: pane.sessionId, conversationId: conv.id, history: conv.history,
+      text, sessionId: pane.sessionId, conversationId: conv.id, history: conv.history, turnId: turn.id,
     })
+    if (result.stopped) conv.log.push({ cls: 'intro', text: '已停止本轮。' })
     if (result.error) conv.log.push({ cls: 'err', text: result.error })
     if (result.reply) {
       conv.log.push({ cls: 'bot', text: result.reply })
@@ -661,6 +666,18 @@ async function askSub() {
 }
 
 el('subSend').onclick = askSub
+el('subStop').onclick = async () => {
+  const pane = tabById(activeId)
+  const turn = pane?.historyLoaded && busyConversations.get(activeConv(pane))
+  if (!turn || turn.stopping) return
+  turn.stopping = true
+  updateHeads()
+  try { await window.st.stopAgent(turn.id) } catch (error) {
+    turn.stopping = false
+    statusEl.textContent = error.message
+    updateHeads()
+  }
+}
 el('subInput').addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
     event.preventDefault()
@@ -1252,5 +1269,4 @@ async function boot() {
   await loadHosts()
   updateHeads()
   if (settings.onboarded) requestAnimationFrame(() => el('hostLibrary').querySelector('input')?.focus())
-  try { await Promise.all((await window.st.tasks()).map(receiveTask)) } catch (error) { statusEl.textContent = error.message }
 }

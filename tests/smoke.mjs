@@ -19,6 +19,8 @@ import path from 'node:path'
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const PORT = 9333
 const SERVICE_COMMAND = 'systemctl list-units --type=service --state=running --no-pager'
+let heldRequest
+let heldRequestClosed = false
 
 const model = createServer(async (request, response) => {
   try {
@@ -27,6 +29,21 @@ const model = createServer(async (request, response) => {
     const { messages } = JSON.parse(Buffer.concat(chunks).toString('utf8'))
     const last = messages.at(-1)
     const question = messages.findLast((message) => message.role === 'user').content
+    if (question === '停止模型测试') {
+      heldRequest = response
+      response.once('close', () => { heldRequestClosed = true })
+      return
+    }
+    if (question === '停止命令测试') {
+      if (last.role === 'tool') throw new Error('停止后不应再请求模型')
+      const tool_calls = ['uptime', 'memory'].map((query) => ({
+        id: 'stop-' + query, type: 'function',
+        function: { name: 'inspect_host', arguments: JSON.stringify({ query }) },
+      }))
+      response.setHeader('Content-Type', 'application/json')
+      response.end(JSON.stringify({ choices: [{ message: { tool_calls } }] }))
+      return
+    }
     let message = { content: '（冒烟固定回复）收到：' + question }
     if (last.role === 'tool') {
       const result = JSON.parse(last.content)
@@ -321,15 +338,58 @@ async function main() {
     await closeShell(page)
   })
 
-  await check('重启后对话仍在（持久化回归）', async () => {
+  await check('停止本轮会中断模型请求和后续 SSH 命令', async () => {
+    await page.fill('#subInput', '停止模型测试')
+    await page.click('#subSend')
+    await waitFor(() => heldRequest, '模型请求已发出')
+    await page.locator('#subStop').click()
+    await waitFor(() => heldRequestClosed, '模型请求已关闭')
+    await page.locator('#subSend').waitFor()
+
+    await page.fill('#subInput', '停止命令测试')
+    await page.click('#subSend')
+    await page.locator('.inline-task[data-status="running"]', { hasText: 'uptime' }).waitFor()
+    await page.locator('#subStop').click()
+    await page.locator('.inline-task[data-status="cancelled"]', { hasText: 'uptime' }).waitFor()
+    await page.locator('#subSend').waitFor()
+    if (await page.locator('.inline-task', { hasText: 'free -h' }).count()) throw new Error('停止后仍执行了后续命令')
+    if ((await page.locator('#subLog').textContent()).split('已停止本轮。').length !== 3) throw new Error('缺少停止提示')
+  })
+
+  await check('打开主机才恢复未完成命令，重启后对话仍在', async () => {
     await browser.close().catch(() => {})
     child.kill()
     await new Promise((r) => setTimeout(r, 1200))
+    const historyPath = path.join(dataDir, 'history.json')
+    const saved = JSON.parse(fs.readFileSync(historyPath, 'utf8'))
+    const host = saved.smoke1
+    const conversation = host.convs.find((item) => item.id === host.activeId)
+    const tasksPath = path.join(dataDir, 'tasks.json')
+    const tasks = JSON.parse(fs.readFileSync(tasksPath, 'utf8'))
+    for (const status of ['running', 'waiting']) {
+      const task = {
+        id: 'restored-' + status, status, hostId: 'smoke1', conversationId: conversation.id,
+        sessionId: 'previous-ssh-session', target: 'demo@127.0.0.1:22', command: 'echo ' + status,
+        createdAt: Date.now(),
+      }
+      tasks.push(task)
+      // One card was saved, the other represents an event lost during shutdown.
+      if (status === 'running') conversation.log.push({ cls: 'task', task })
+    }
+    conversation.log.push({ cls: 'thinking', text: '思考中…' })
+    fs.writeFileSync(historyPath, JSON.stringify(saved))
+    fs.writeFileSync(tasksPath, JSON.stringify(tasks))
     child = launchElectron()
     const again = await connect()
     browser = again.browser
     page = again.page
     await connectHost(page)
+    for (const status of ['running', 'waiting']) {
+      const card = page.locator('.inline-task[data-task-id="restored-' + status + '"][data-status="unknown"]')
+      await card.waitFor()
+      if (await card.getByRole('button', { name: '确认执行' }).count()) throw new Error('旧命令仍可确认')
+    }
+    if (await page.locator('#subLog .msg.thinking').count()) throw new Error('残留旧的思考提示')
     await openHistory(page)
     const rows = await page.locator('#memList > div').count()
     if (rows !== 4) throw new Error('重启后历史缺失或重复：' + rows)

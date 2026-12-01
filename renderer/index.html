@@ -349,6 +349,7 @@
   #subRow { display: flex; align-items: center; gap: 9px; margin-top: 5px; }
   #subModel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--workspace-muted); font-size: 11px; }
   #subSend { margin-left: auto; min-width: 34px; height: 32px; font-size: 17px; flex-shrink: 0; }
+  #subStop { margin-left: auto; min-height: 32px; flex-shrink: 0; }
   #subSend:disabled { opacity: .35; cursor: default; }
 
   /* ===== settings ===== */
@@ -574,6 +575,7 @@
           <div id="subRow">
             <span id="subModel"></span>
             <button class="workspace-button primary-action" id="subSend" aria-label="发送">↑</button>
+            <button class="workspace-button" id="subStop" hidden>停止本轮</button>
           </div>
         </div>
       </aside>
