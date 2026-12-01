@@ -7,8 +7,10 @@ const fs = require('node:fs')
 const https = require('node:https')
 const http = require('node:http')
 const { createSessions } = require('./lib/ssh')
+const { importConfig, resolveRoute } = require('./lib/ssh-config')
 const { createTasks } = require('./lib/tasks')
 const { createFiles } = require('./lib/files')
+const { createMonitor } = require('./lib/monitor')
 const { readOnlyCommand } = require('./lib/background')
 const { createSecrets, readJson, writeJson } = require('./lib/storage')
 
@@ -44,6 +46,7 @@ function seedDataDir() {
 seedDataDir()
 
 const HOSTS_FILE = path.join(DATA_DIR, 'hosts.json')
+const WORKSPACE_FILE = path.join(DATA_DIR, 'workspace.json')
 
 // 构建信息（打包时由 scripts/*.ps1 写入）：用来一眼看出"跑的是哪一版"
 const BUILD_INFO = (() => {
@@ -254,19 +257,24 @@ const agentTurns = new Map()
 const sessions = createSessions({
   keyFile: path.join(DATA_DIR, 'known-hosts.json'), send, smoke: SMOKE,
   password: (host) => secrets.get(host, 'password', host.id),
-  onClose: (id) => { tasks.disconnect(id); files.disconnect(id) },
+  onClose: (id) => { tasks.disconnect(id); files.disconnect(id); monitor.stop(id) },
 })
+const monitor = createMonitor((id) => sessions.get(id))
 const files = createFiles({
   session: (id) => sessions.get(id),
   notify: (state) => send('files:transfer', state),
   async chooseUpload() {
-    const result = await dialog.showOpenDialog(win, { properties: ['openFile'] })
-    return result.canceled ? undefined : result.filePaths[0]
+    const result = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'] })
+    return result.canceled ? undefined : result.filePaths
   },
   async chooseDownload(name) {
     const safeName = name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '') || 'download'
     const result = await dialog.showSaveDialog(win, { defaultPath: safeName })
     return result.canceled ? undefined : result.filePath
+  },
+  async chooseDownloadFolder() {
+    const result = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] })
+    return result.canceled ? undefined : result.filePaths[0]
   },
 })
 const tasks = createTasks({
@@ -534,6 +542,30 @@ function publicHost(host) {
 
 ipcMain.handle('hosts:list', () => (readHostsFile().hosts || []).map(publicHost))
 
+ipcMain.handle('hosts:importConfig', async () => {
+  const result = await dialog.showOpenDialog(win, {
+    title: '选取 OpenSSH 配置', defaultPath: path.join(app.getPath('home'), '.ssh', 'config'), properties: ['openFile'],
+  })
+  if (result.canceled) return null
+  const source = await fs.promises.open(result.filePaths[0], 'r')
+  try {
+    const stat = await source.stat()
+    if (!stat.isFile() || stat.size > 256 * 1024) throw new Error('请选择不超过 256 KiB 的 OpenSSH 配置文件。')
+    const data = Buffer.alloc(256 * 1024 + 1)
+    const { bytesRead } = await source.read(data, 0, data.length, 0)
+    if (bytesRead > 256 * 1024) throw new Error('OpenSSH 配置文件超过 256 KiB。')
+    const all = readHostsFile()
+    const list = all.hosts || []
+    const { hosts, ...report } = importConfig(data.toString('utf8', 0, bytesRead), list)
+    for (const host of hosts) {
+      host.name = uniqueName(list, host.name, host.id)
+      list.push(host)
+    }
+    if (hosts.length) writeJson(HOSTS_FILE, { ...all, hosts: list })
+    return { added: hosts.length, ...report }
+  } finally { await source.close() }
+})
+
 function uniqueName(list, wantName, selfId) {
   const others = list.filter((h) => h.id !== selfId)
   const base = String(wantName || '').trim() || 'untitled'
@@ -557,6 +589,13 @@ ipcMain.handle('hosts:save', (_e, host) => {
     agentConfirmCommands: (host.agentConfirmCommands ?? list[i]?.agentConfirmCommands) === true,
   }
   delete next.agentFullAccess
+  if (host.jumpHosts !== undefined) {
+    if (!Array.isArray(host.jumpHosts) || host.jumpHosts.length > 5 || host.jumpHosts.some((id) => typeof id !== 'string')) {
+      throw new Error('跳板机配置无效。')
+    }
+    next.jumpHosts = host.jumpHosts
+    if (next.jumpHosts.length && !next.disabled) resolveRoute(next, [...list.filter((item) => item.id !== next.id), next])
+  }
   if (typeof host.key === 'string') {
     next.key = host.key
     next = secrets.set(next, 'password', host.id, '')
@@ -599,9 +638,10 @@ ipcMain.handle('hosts:addGroup', (_e, name) => {
 })
 
 ipcMain.handle('term:open', async (_e, hostId, opts) => {
-  const host = (readHostsFile().hosts || []).find((item) => item.id === hostId)
+  const hosts = readHostsFile().hosts || []
+  const host = hosts.find((item) => item.id === hostId)
   if (!host) throw new Error('找不到连接配置。')
-  return sessions.open(host, opts || {})
+  return sessions.open(host, opts || {}, resolveRoute(host, hosts))
 })
 
 ipcMain.handle('term:attach', (_e, id) => sessions.attach(id))
@@ -609,10 +649,20 @@ ipcMain.handle('term:setEncoding', (_e, id, enc) => sessions.encoding(id, enc))
 ipcMain.handle('term:input', (_e, { id, data }) => sessions.input(id, data))
 ipcMain.handle('term:resize', (_e, { id, cols, rows }) => sessions.resize(id, cols, rows))
 ipcMain.handle('term:close', (_e, id) => sessions.close(id))
+ipcMain.handle('workspace:load', () => readJson(WORKSPACE_FILE, null))
+ipcMain.handle('workspace:save', (_e, layout) => {
+  if (layout?.version !== 1 || !Array.isArray(layout.tabs) || JSON.stringify(layout).length > 262144) {
+    throw new Error('工作区布局过大或无效。')
+  }
+  writeJson(WORKSPACE_FILE, layout)
+})
 ipcMain.handle('files:list', (_e, id, directory) => files.list(id, directory))
-ipcMain.handle('files:upload', (_e, id, directory) => files.upload(id, directory))
+ipcMain.handle('files:upload', (_e, id, directory, dropped) => files.upload(id, directory, dropped))
 ipcMain.handle('files:download', (_e, id, remote) => files.download(id, remote))
+ipcMain.handle('files:downloadBatch', (_e, id, remotes) => files.downloadBatch(id, remotes))
 ipcMain.handle('files:cancel', (_e, id) => files.cancel(id))
+ipcMain.handle('monitor:sample', (_e, id) => monitor.sample(id))
+ipcMain.handle('monitor:stop', (_e, id) => monitor.stop(id))
 ipcMain.handle('app:copy', (_e, text) => {
   if (typeof text !== 'string' || text.length > 8000) throw new Error('复制的内容过长。')
   clipboard.writeText(text)

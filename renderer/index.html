@@ -489,6 +489,40 @@
   #dialog .foot button.danger { color: var(--warn); border-color: #f0c4c0; }
   #dialog .foot button.danger:hover { background: #fdecea; }
   #toolbar .tb.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  #monitorLibrary { min-width: 0; min-height: 100%; }
+  .monitor-workspace { padding: 24px clamp(14px, 3vw, 34px); color: var(--workspace-ink); }
+  .monitor-head, .monitor-tools, .monitor-modes, .monitor-host header, .monitor-host footer {
+    display: flex; align-items: center; gap: 10px;
+  }
+  .monitor-head { justify-content: space-between; margin-bottom: 18px; }
+  .monitor-head h1 { display: flex; gap: 10px; align-items: center; margin: 0; font-size: 20px; }
+  .monitor-head h1 svg { color: var(--workspace-green); }
+  .monitor-head p { color: var(--workspace-muted); margin: 5px 0 0; font-size: 12px; }
+  .monitor-tools { flex-wrap: wrap; margin-bottom: 18px; }
+  .monitor-modes { gap: 4px; }
+  .monitor-modes [aria-pressed="true"] { border-color: var(--workspace-green); color: var(--workspace-green); }
+  .monitor-search { flex: 1 1 210px; display: flex; align-items: center; gap: 8px; padding: 0 10px; min-height: 36px; }
+  .monitor-search, .monitor-tools select { background: var(--workspace-toolbar); color: var(--workspace-ink); border: 1px solid var(--workspace-edge); border-radius: 8px; }
+  .monitor-search input { min-width: 0; width: 100%; padding: 7px 0; border: 0; background: transparent; color: inherit; }
+  .monitor-tools select { min-height: 36px; padding: 0 8px; }
+  .monitor-hosts { display: grid; gap: 12px; grid-template-columns: 1fr; }
+  .monitor-hosts.cards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); }
+  .monitor-host { padding: 14px; min-width: 0; border-radius: 12px; border: 1px solid var(--workspace-edge); background: var(--workspace-card); }
+  .monitor-host header > div:nth-child(2) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .monitor-host-icon { display: grid; place-items: center; width: 35px; height: 35px; border-radius: 8px; background: color-mix(in srgb, var(--workspace-green) 14%, transparent); color: var(--workspace-green); }
+  .monitor-host header small, .monitor-metrics small { display: block; margin-top: 3px; color: var(--workspace-muted); }
+  .monitor-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 15px 0; }
+  .monitor-metrics > div { display: grid; align-content: start; gap: 5px; border-top: 1px solid var(--workspace-edge); padding-top: 8px; }
+  .monitor-metrics > div > span, .monitor-host footer { color: var(--workspace-muted); font-size: 12px; }
+  .monitor-metrics b { font-variant-numeric: tabular-nums; font-size: 14px; }
+  .monitor-metrics progress { width: 100%; height: 6px; accent-color: var(--workspace-green); }
+  .monitor-trend { display: grid; grid-template-columns: repeat(36, 1fr); align-items: end; gap: 2px; height: 30px; }
+  .monitor-trend i { background: var(--workspace-green); opacity: .7; border-radius: 2px; }
+  .monitor-live { color: var(--workspace-green); }
+  .monitor-error { color: var(--warn); }
+  .monitor-host footer small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .monitor-host time { margin-left: auto; }
+  .monitor-hosts.list .monitor-metrics { grid-template-columns: repeat(auto-fit, minmax(85px, 1fr)); margin: 8px 0; }
 </style>
 <link rel="stylesheet" href="workspace.css">
 </head>
@@ -518,6 +552,7 @@
     <div id="body">
       <nav id="vaultNav" aria-label="主机库导航">
         <button class="vault-link active" data-library="all"><span aria-hidden="true">▦</span> 主机</button>
+        <button class="vault-link" data-library="monitor"><span aria-hidden="true">◴</span> 监控</button>
         <button class="vault-link" data-library="favorite"><span aria-hidden="true">☆</span> 收藏</button>
         <button class="vault-link" data-library="recent"><span aria-hidden="true">◷</span> 最近连接</button>
         <button class="vault-link" id="snippetsHome"><span aria-hidden="true">▤</span> 常用命令</button>
@@ -554,7 +589,7 @@
         </div>
 
         <div id="terms">
-          <div id="empty"><div id="hostLibrary"></div></div>
+          <div id="empty"><div id="hostLibrary"></div><div id="monitorLibrary" hidden></div></div>
           <div id="searchWrap" hidden><input id="searchInput" aria-label="在终端中搜索" placeholder="搜索终端输出"><button class="tool-icon" id="searchClose" aria-label="关闭终端搜索">×</button></div>
         </div>
 
@@ -648,6 +683,7 @@
             <option value="confirm">自定义命令需确认</option>
           </select>
         </div>
+        <div class="field"><label for="fJump">SSH 跳板机</label><select id="fJump"></select></div>
         <div class="field">
           <span>认证方式</span>
           <label class="radio"><input type="radio" name="auth" value="key" checked> 密钥文件</label>

@@ -1,7 +1,7 @@
 {
   "name": "shrimp-term",
   "productName": "ShrimpTerm",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "ShrimpTerm: SSH 工作区，支持分屏和独立的后台助手",
   "author": "cb-Lobster",
   "license": "MIT",
@@ -17,7 +17,7 @@
     "predist": "npm run build:ui",
     "dist": "electron-builder --win",
     "ship": "powershell -ExecutionPolicy Bypass -File scripts/ship.ps1",
-    "test": "node --test tests/background.test.js tests/files.test.js",
+    "test": "node --test tests/background.test.js tests/files.test.js tests/workspace.test.js",
     "check": "node tests/preflight.js && npm run typecheck && npm test",
     "presmoke": "npm run build:ui",
     "smoke": "node tests/smoke.mjs",

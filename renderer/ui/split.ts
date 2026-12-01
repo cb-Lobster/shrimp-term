@@ -8,24 +8,17 @@ function resizeBranch(branch: HTMLElement, ratio: number) {
   branch.style.setProperty('--split', Math.min(1 - floor, Math.max(floor, ratio)) * 100 + '%')
 }
 
-export function split(base: HTMLElement, pane: HTMLElement, direction: Direction) {
+function createSplit(direction: Direction, ratio = 50) {
   const branch = document.createElement('div')
   branch.className = 'terminal-split ' + direction
+  branch.style.setProperty('--split', Math.min(95, Math.max(5, ratio)) + '%')
   const separator = document.createElement('button')
   separator.className = 'terminal-separator'
   separator.setAttribute('role', 'separator')
   separator.setAttribute('aria-label', '调整分屏大小')
   separator.setAttribute('aria-orientation', direction === 'horizontal' ? 'vertical' : 'horizontal')
 
-  const prior = base.parentElement
-  if (!prior) throw new Error('找不到要分屏的窗格。')
-  const after = base.nextSibling
-  // moveBefore keeps DOM state on browsers that support atomic reparenting.
-  prior.insertBefore(branch, after)
-  const move = (branch as MovableElement).moveBefore
-  if (move) move.call(branch, base, null)
-  else branch.append(base)
-  branch.append(separator, pane)
+  const changed = () => branch.dispatchEvent(new Event('workspace-layout', { bubbles: true }))
   separator.onpointerdown = (event) => {
     event.preventDefault()
     separator.setPointerCapture(event.pointerId)
@@ -38,13 +31,34 @@ export function split(base: HTMLElement, pane: HTMLElement, direction: Direction
       : (event.clientY - bounds.top) / bounds.height
     resizeBranch(branch, ratio)
   }
+  separator.onlostpointercapture = changed
   separator.onkeydown = (event) => {
     const key = direction === 'horizontal' ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown']
     if (!key.includes(event.key)) return
     event.preventDefault()
     const ratio = (Number.parseFloat(branch.style.getPropertyValue('--split')) || 50) / 100
     resizeBranch(branch, ratio + (event.key === key[0] ? -0.05 : 0.05))
+    changed()
   }
+  return { branch, separator }
+}
+
+export function restoreSplit(base: HTMLElement, pane: HTMLElement, direction: Direction, ratio: number) {
+  const { branch, separator } = createSplit(direction, ratio)
+  branch.append(base, separator, pane)
+  return branch
+}
+
+export function split(base: HTMLElement, pane: HTMLElement, direction: Direction) {
+  const { branch, separator } = createSplit(direction)
+  const prior = base.parentElement
+  if (!prior) throw new Error('找不到要分屏的窗格。')
+  prior.insertBefore(branch, base.nextSibling)
+  // moveBefore keeps DOM state on browsers that support atomic reparenting.
+  const move = (branch as MovableElement).moveBefore
+  if (move) move.call(branch, base, null)
+  else branch.append(base)
+  branch.append(separator, pane)
 }
 
 export function removePane(pane: HTMLElement) {

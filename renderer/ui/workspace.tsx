@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react'
-import { ChevronRight, Folder, LayoutGrid, List, Plus, Search, Server, Star } from 'lucide-react'
+import { ChevronRight, FileUp, Folder, LayoutGrid, List, Plus, Search, Server, Star } from 'lucide-react'
 import { FilesView, type FilesProps } from './files'
 import { createRoot, type Root } from 'react-dom/client'
-import { split, removePane } from './split'
+import { split, restoreSplit, removePane } from './split'
+import { MonitorView, type MonitorProps } from './monitor'
 import type { Host } from './ipc'
 
 type HostsProps = {
@@ -12,6 +13,7 @@ type HostsProps = {
   onOpen: (host: Host) => void
   onFavorite: (id: string) => void
   onNew: () => void
+  onImport: () => void
   onQuick: (target?: string) => void
   groups?: string[]
   online?: string[]
@@ -19,7 +21,7 @@ type HostsProps = {
   onEdit?: (host: Host) => void
 }
 
-function Hosts({ hosts, recent, favorites, onOpen, onFavorite, onNew, onQuick,
+function Hosts({ hosts, recent, favorites, onOpen, onFavorite, onNew, onImport, onQuick,
   groups = [], online = [], section = 'all', onEdit }: HostsProps) {
   const [query, setQuery] = useState('')
   const [group, setGroup] = useState('')
@@ -72,6 +74,7 @@ function Hosts({ hosts, recent, favorites, onOpen, onFavorite, onNew, onQuick,
         <button className="tool-icon view-switch" aria-label={mode === 'grid' ? '切换列表视图' : '切换网格视图'}
           onClick={changeMode}>{mode === 'grid' ? <List size={17} /> : <LayoutGrid size={16} />}</button>
         <button className="workspace-button primary-action" onClick={onNew}><Plus size={16} /> 新建主机</button>
+        <button className="workspace-button" onClick={onImport}><FileUp size={16} /> 导入 SSH 配置</button>
       </div>
       <div className="library-breadcrumb">
         <button className="quiet-button" onClick={() => { setGroup(''); setQuery('') }}>{title}</button>
@@ -115,4 +118,8 @@ export function renderFiles(container: HTMLElement, props: FilesProps) {
   rootFor(container).render(<FilesView key={props.sessionId ?? 'offline'} {...props} />)
 }
 
-export { split, removePane }
+export function renderMonitor(container: HTMLElement, props: MonitorProps) {
+  rootFor(container).render(<MonitorView {...props} />)
+}
+
+export { split, restoreSplit, removePane }

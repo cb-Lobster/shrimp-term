@@ -272,13 +272,32 @@ async function main() {
     await page.locator('#subHide').click()
   })
 
-  await check('快捷切换打开 SFTP 并浏览远端目录', async () => {
+  await check('快捷切换打开 SFTP、浏览目录并拖入本地文件', async () => {
     await page.locator('.xterm-helper-textarea').press('Control+k')
     await page.locator('#launcherQuery').fill('sftp')
     await page.locator('#launcherQuery').press('Enter')
     await waitFor(async () => page.locator('#filesPanel').getByRole('button', { name: /readme.txt/ }).count(), 'SFTP 列表加载')
     await page.locator('#filesPanel').getByRole('button', { name: /logs/ }).dblclick()
     await waitFor(async () => (await page.getByRole('textbox', { name: '远端路径' }).inputValue()) === '/home/demo/logs', '切换目录')
+    const first = path.join(dataDir, 'drag-first.txt')
+    const second = path.join(dataDir, 'drag-second.txt')
+    fs.writeFileSync(first, 'first')
+    fs.writeFileSync(second, 'second')
+    const cdp = await page.context().newCDPSession(page)
+    try {
+      const bounds = await page.locator('.file-table').boundingBox()
+      const data = { items: [], files: [first, second], dragOperationsMask: 1 }
+      for (const type of ['dragEnter', 'dragOver', 'drop']) {
+        await cdp.send('Input.dispatchDragEvent', { type, x: bounds.x + 10, y: bounds.y + 12, data })
+      }
+      for (const name of [first, second]) {
+        await waitFor(async () => {
+          const error = await page.locator('#filesPanel .dock-error').allTextContents()
+          if (error.length) throw new Error(error.join(' '))
+          return page.locator('.transfer-list article', { hasText: path.basename(name) }).getByText(/已完成/).count()
+        }, '拖入 ' + path.basename(name), 5000)
+      }
+    } finally { await cdp.detach() }
     await page.getByRole('button', { name: '关闭远端文件' }).click()
     if (!(await page.locator('.xterm-rows').textContent()).includes('smoke shell ready')) throw new Error('终端被关闭')
     await page.locator('.xterm-helper-textarea').press('Control+Shift+f')
@@ -356,7 +375,33 @@ async function main() {
     if ((await page.locator('#subLog').textContent()).split('已停止本轮。').length !== 3) throw new Error('缺少停止提示')
   })
 
-  await check('打开主机才恢复未完成命令，重启后对话仍在', async () => {
+  await check('监控显示 Linux 指标、切换列表并暂停', async () => {
+    await page.locator('#libraryHome').click()
+    await page.getByRole('button', { name: '监控', exact: true }).click()
+    const monitor = page.getByRole('region', { name: '监控面板' })
+    await monitor.getByRole('button', { name: '开始监控' }).click()
+    await monitor.getByText('监控中', { exact: true }).waitFor()
+    await monitor.getByText(/^2[34]\.\d%$/).waitFor()
+    await monitor.getByRole('button', { name: '列表' }).click()
+    await monitor.getByRole('searchbox', { name: '搜索监控主机' }).fill('no-match')
+    await monitor.getByText('没有匹配的主机。').waitFor()
+    await monitor.getByRole('searchbox', { name: '搜索监控主机' }).fill('smoke')
+    await monitor.getByRole('button', { name: '暂停监控' }).click()
+    await monitor.getByText('已暂停', { exact: true }).waitFor()
+    await monitor.getByRole('button', { name: '打开终端' }).click()
+    await page.locator('.terminal-pane.is-connected').waitFor()
+  })
+
+  await check('重启后恢复分屏布局、手动重连及未完成命令状态', async () => {
+    await page.locator('#splitMenu').click()
+    await page.locator('#split-vertical').click()
+    const splitter = page.getByRole('separator', { name: '调整分屏大小' })
+    await splitter.press('ArrowDown')
+    const splitRatio = await page.locator('.terminal-split').evaluate((node) => node.style.getPropertyValue('--split'))
+    await waitFor(() => {
+      const layout = JSON.parse(fs.readFileSync(path.join(dataDir, 'workspace.json'), 'utf8'))
+      return layout.tabs[0].tree.ratio === Number.parseFloat(splitRatio)
+    }, '分屏布局写入磁盘')
     await browser.close().catch(() => {})
     child.kill()
     await new Promise((r) => setTimeout(r, 1200))
@@ -383,7 +428,17 @@ async function main() {
     const again = await connect()
     browser = again.browser
     page = again.page
-    await connectHost(page)
+    await waitFor(async () => (await page.locator('.terminal-pane').count()) === 2, '恢复两个窗格')
+    if (await page.locator('.terminal-pane.is-connected').count()) throw new Error('重启后自动连接了主机')
+    if (await page.locator('.terminal-split.vertical').evaluate((node) => node.style.getPropertyValue('--split')) !== splitRatio) {
+      throw new Error('重启后分屏比例变化')
+    }
+    if (!(await page.locator('.terminal-pane').last().evaluate((node) => node.classList.contains('active')))) {
+      throw new Error('重启后未恢复所选窗格')
+    }
+    await page.locator('.terminal-pane.active').getByRole('button', { name: '重新连接' }).click()
+    await waitFor(async () => (await page.locator('#connectionState').textContent()).endsWith('已连接'), '手动重连')
+    await page.locator('#btnSubToggle').click()
     for (const status of ['running', 'waiting']) {
       const card = page.locator('.inline-task[data-task-id="restored-' + status + '"][data-status="unknown"]')
       await card.waitFor()

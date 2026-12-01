@@ -196,6 +196,9 @@ button:focus-visible, input:focus-visible, summary:focus-visible, textarea:focus
 .dock-header div { display: grid; gap: 1px; min-width: 0; }
 .dock-header small { color: var(--workspace-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-overflow { flex: 1; overflow: auto; }
+.file-table { min-height: 44px; }
+.file-table.file-dragging { outline: 2px dashed var(--workspace-green); outline-offset: -2px; }
+.file-drop-hint { margin: 8px 12px 12px; color: var(--workspace-muted); font-size: 12px; }
 .dock-empty,.dock-error { margin: 12px; color: var(--workspace-muted); }
 .dock-error { color: var(--warn); overflow-wrap: anywhere; }
 .file-path { display: flex; align-items: center; gap: 4px; margin: 9px 8px 5px; }

@@ -83,8 +83,12 @@ test('SFTP lists and transfers files over a separate SSH channel, preserving the
   const source = path.join(temp, '日志.txt')
   const saved = path.join(temp, 'saved.txt')
   const cancelled = path.join(temp, 'cancelled.txt')
+  const second = path.join(temp, 'second.txt')
   const payload = Buffer.from('文件传输\n'.repeat(15000))
   await fs.writeFile(source, payload)
+  await fs.writeFile(second, 'second')
+  const folder = path.join(temp, 'batch')
+  await fs.mkdir(folder)
   const serverFiles = new Map([['/home/test/initial.log', Buffer.from('hello')]])
   const hostKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs1', format: 'pem' })
   const clients = new Set()
@@ -112,13 +116,16 @@ test('SFTP lists and transfers files over a separate SSH channel, preserving the
     sessions.attach(id)
     const events = []
     let cancelNext = false
+    let cancelQueued = false
     const files = createFiles({
       session: (id) => sessions.get(id),
       chooseUpload: () => source,
       chooseDownload: () => cancelNext ? cancelled : saved,
+      chooseDownloadFolder: () => folder,
       notify(event) {
         events.push(event)
         if (cancelNext && event.status === 'running' && event.bytes > 0) files.cancel(event.id)
+        if (cancelQueued && event.name === 'second.txt' && event.status === 'queued') files.cancel(event.id)
       },
     })
     await assert.rejects(files.list(id, 'relative'), /绝对路径/)
@@ -138,6 +145,18 @@ test('SFTP lists and transfers files over a separate SSH channel, preserving the
     cancelNext = true
     assert.equal((await files.download(id, '/home/test/日志.txt')).status, 'cancelled')
     await assert.rejects(fs.stat(cancelled), { code: 'ENOENT' })
+    cancelNext = false
+    cancelQueued = true
+    const uploads = await files.upload(id, listing.directory, [folder, second])
+    assert.deepEqual(uploads.map((item) => item.status), ['failed', 'cancelled'])
+    assert.equal(serverFiles.has('/home/test/second.txt'), false)
+    cancelQueued = false
+    assert.equal((await files.upload(id, listing.directory, [second]))[0].status, 'done')
+    await fs.writeFile(path.join(folder, 'initial.log'), 'existing')
+    const downloads = await files.downloadBatch(id, ['/home/test/initial.log', '/home/test/second.txt'])
+    assert.deepEqual(downloads.map((item) => item.status), ['failed', 'done'])
+    assert.equal(await fs.readFile(path.join(folder, 'initial.log'), 'utf8'), 'existing')
+    assert.equal(await fs.readFile(path.join(folder, 'second.txt'), 'utf8'), 'second')
     assert.ok(events.some((event) => event.status === 'running' && event.bytes > 0))
     assert.equal(writesToShell, 0)
     assert.ok(sessions.get(id))

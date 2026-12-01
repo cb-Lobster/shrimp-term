@@ -222,21 +222,23 @@ let hostGroups = []
 const collapsed = {}
 
 async function loadHosts() {
-  try { allHosts = await window.st.hosts() } catch (error) { statusEl.textContent = error.message; return }
+  try { allHosts = await window.st.hosts() } catch (error) { statusEl.textContent = error.message; return false }
 
   try { hostGroups = await window.st.groups() } catch (e) {}
   renderHosts()
   updateHeads()
+  return true
 }
 
 function renderHosts(resetLibrary = false) {
+  updateMonitorView()
   const query = el('hostSearch').value.trim().toLowerCase()
   const matches = allHosts.filter((h) => [h.name, h.host, h.user, h.group].some((v) => String(v || '').toLowerCase().includes(query)))
   window.shrimpWorkspace.renderHosts(el('hostLibrary'), {
     hosts: allHosts, recent: settings.recentHosts || [], favorites: settings.favoriteHosts || [],
     section: librarySection, groups: hostGroups, online: tabs.filter((pane) => pane.sessionId).map((pane) => pane.hostId),
     onOpen: (host) => openHost(host), onFavorite: toggleFavorite, onEdit: (host) => openDialog(host),
-    onNew: () => openDialog(null), onQuick: (target) => openDialog(null, true, target),
+    onNew: () => openDialog(null), onQuick: (target) => openDialog(null, true, target), onImport: importHosts,
   }, resetLibrary)
 
   // group order: declared groups first, then whatever the hosts reference, then ""
@@ -343,6 +345,24 @@ el('searchInput').addEventListener('keydown', (ev) => {
 
 // ---------------- connection dialog
 let editingId = null
+let importingHosts = false
+async function importHosts() {
+  if (importingHosts) return
+  importingHosts = true
+  try {
+    const result = await window.st.importHosts()
+    if (!result) return
+    await loadHosts()
+    const lines = [`已导入 ${result.added} 台主机，跳过 ${result.duplicates} 个已导入的别名。`]
+    if (result.skipped.length) {
+      lines.push(`另有 ${result.skipped.length} 个别名无法导入：`, ...result.skipped.slice(0, 5))
+    }
+    if (result.unsupported.length) lines.push('本次未解析 ' + result.unsupported.join('、') + '。')
+    window.alert(lines.join('\n'))
+  } catch (error) { window.alert(error.message) }
+  finally { importingHosts = false }
+}
+
 async function openDialog(host, quick = false, target = '') {
   editingId = host ? host.id : null
   el('dialog').querySelector('h3').textContent = host ? '编辑连接' : quick ? '快速连接' : '新建连接'
@@ -372,6 +392,17 @@ async function openDialog(host, quick = false, target = '') {
     sel.appendChild(o)
   }
   sel.value = (host && host.group) || ''
+  const jumpSelect = el('fJump')
+  const currentJumps = host?.jumpHosts || []
+  jumpSelect.replaceChildren(new Option('直连', ''))
+  for (const jump of allHosts.filter((item) => !item.disabled && item.id !== editingId)) {
+    jumpSelect.add(new Option(jump.name, jump.id))
+  }
+  if (currentJumps.length > 1 || (currentJumps.length && !allHosts.some((item) => item.id === currentJumps[0] && !item.disabled))) {
+    const names = currentJumps.map((id) => allHosts.find((item) => item.id === id)?.name || '已删除的跳板机')
+    jumpSelect.add(new Option(names.join(' → '), '@existing'))
+    jumpSelect.value = '@existing'
+  } else jumpSelect.value = currentJumps[0] || ''
   const usePwd = !!host?.hasPassword
   document.querySelector('input[name=auth][value=pwd]').checked = usePwd
   document.querySelector('input[name=auth][value=key]').checked = !usePwd
@@ -442,6 +473,8 @@ el('btnSave').onclick = async (connect) => {
     port: wantPort,
     user: wantUser,
     group: el('fGroup').value || '',
+    jumpHosts: el('fJump').value === '@existing' ? allHosts.find((item) => item.id === editingId)?.jumpHosts || []
+      : el('fJump').value ? [el('fJump').value] : [],
     agentConfirmCommands: el('fAgentAccess').value === 'confirm',
   }
   if (pwd) { host.authType = 'password'; host.password = el('fPwd').value }
@@ -1266,7 +1299,7 @@ async function boot() {
   setRightVisible(false)
   setPanelVisible(false)
   showView('term')
-  await loadHosts()
+  if (await loadHosts()) await restoreWorkspace()
   updateHeads()
-  if (settings.onboarded) requestAnimationFrame(() => el('hostLibrary').querySelector('input')?.focus())
+  if (settings.onboarded && !activeId && librarySection !== 'monitor') requestAnimationFrame(() => el('hostLibrary').querySelector('input')?.focus())
 }

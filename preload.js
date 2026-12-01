@@ -1,5 +1,5 @@
 'use strict'
-const { contextBridge, ipcRenderer } = require('electron')
+const { contextBridge, ipcRenderer, webUtils } = require('electron')
 
 function subscribe(channel, callback) {
   const listener = (_event, payload) => callback(payload)
@@ -10,6 +10,7 @@ function subscribe(channel, callback) {
 contextBridge.exposeInMainWorld('st', {
   hosts: () => ipcRenderer.invoke('hosts:list'),
   saveHost: (h) => ipcRenderer.invoke('hosts:save', h),
+  importHosts: () => ipcRenderer.invoke('hosts:importConfig'),
 
   groups: () => ipcRenderer.invoke('hosts:groups'),
 
@@ -34,10 +35,16 @@ contextBridge.exposeInMainWorld('st', {
   input: (id, data) => ipcRenderer.invoke('term:input', { id, data }),
   resize: (id, cols, rows) => ipcRenderer.invoke('term:resize', { id, cols, rows }),
   close: (id) => ipcRenderer.invoke('term:close', id),
+  loadWorkspace: () => ipcRenderer.invoke('workspace:load'),
+  saveWorkspace: (layout) => ipcRenderer.invoke('workspace:save', layout),
   listFiles: (id, directory) => ipcRenderer.invoke('files:list', id, directory),
   uploadFile: (id, directory) => ipcRenderer.invoke('files:upload', id, directory),
+  dropFiles: (id, directory, files) => ipcRenderer.invoke('files:upload', id, directory, files.map((file) => webUtils.getPathForFile(file))),
   downloadFile: (id, remote) => ipcRenderer.invoke('files:download', id, remote),
+  downloadFiles: (id, remotes) => ipcRenderer.invoke('files:downloadBatch', id, remotes),
   cancelTransfer: (id) => ipcRenderer.invoke('files:cancel', id),
+  sampleHost: (id) => ipcRenderer.invoke('monitor:sample', id),
+  stopMonitoring: (id) => ipcRenderer.invoke('monitor:stop', id),
   copyText: (text) => ipcRenderer.invoke('app:copy', text),
   appInfo: () => ipcRenderer.invoke('app:info'),
 

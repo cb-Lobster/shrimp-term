@@ -53,23 +53,109 @@ async function openHost(host, split = null, fresh = false) {
     const size = split.direction === 'horizontal' ? split.base.frame.clientWidth : split.base.frame.clientHeight
     if (size < 300) { statusEl.textContent = '窗格空间不足，请扩大窗口或收起侧栏。'; return }
   }
-  const workspace = split?.base.workspace || { id: 'tab-' + (++paneSequence), name: host.name || host.id }
-  if (!split) {
-    workspace.root = document.createElement('div')
-    workspace.root.className = 'workspace'
-    termsEl.appendChild(workspace.root)
-    workspaces.push(workspace)
-  }
+  const workspace = split?.base.workspace || createWorkspace(host.name || host.id)
   const pane = createPane(workspace, host)
   if (split) window.shrimpWorkspace.split(split.base.frame, pane.frame, split.direction)
   else workspace.root.appendChild(pane.frame)
+  mountPane(pane)
+  if (!split) setPanelVisible(false)
+  selectTerm(pane.id)
+  void connectPane(pane)
+}
+
+function createWorkspace(name) {
+  const root = document.createElement('div')
+  root.className = 'workspace'
+  root.hidden = true
+  const workspace = { id: 'tab-' + (++paneSequence), name, root }
+  termsEl.appendChild(root)
+  workspaces.push(workspace)
+  return workspace
+}
+
+function mountPane(pane) {
   pane.term.open(pane.wrap)
   pane.wrap.style.setProperty('--terminal-background', pane.term.options.theme.background)
   pane.observer.observe(pane.wrap)
-  if (!split) setPanelVisible(false)
-  selectTerm(pane.id)
   void loadConversation(pane)
-  void connectPane(pane)
+}
+
+let workspaceReady = false
+let workspaceSignature = ''
+function saveWorkspace() {
+  if (!workspaceReady) return
+  function snapshot(node) {
+    const pane = tabs.find((item) => item.frame === node)
+    if (pane) return { hostId: pane.hostId, pane: pane.id }
+    return {
+      direction: node.classList.contains('horizontal') ? 'horizontal' : 'vertical',
+      ratio: Number.parseFloat(node.style.getPropertyValue('--split')) || 50,
+      first: snapshot(node.firstElementChild), second: snapshot(node.lastElementChild),
+    }
+  }
+  const layout = {
+    version: 1, selected: activeWorkspace?.id || null, library: librarySection,
+    tabs: workspaces.map((workspace) => ({
+      id: workspace.id, name: workspace.name, active: workspace.activePane, tree: snapshot(workspace.root.firstElementChild),
+    })),
+  }
+  const signature = JSON.stringify(layout)
+  if (workspaceSignature === signature) return
+  workspaceSignature = signature
+  window.st.saveWorkspace(layout).catch((error) => {
+    if (workspaceSignature === signature) workspaceSignature = ''
+    statusEl.textContent = error.message
+  })
+}
+termsEl.addEventListener('workspace-layout', saveWorkspace)
+
+async function restoreWorkspace() {
+  try {
+    const saved = await window.st.loadWorkspace()
+    if (saved && (saved.version !== 1 || !Array.isArray(saved.tabs))) throw new Error('无法识别保存的工作区布局。')
+    if (!saved || workspaces.length) {
+      workspaceReady = true
+      if (workspaces.length) saveWorkspace()
+      return
+    }
+    let selected
+    for (const entry of saved.tabs) {
+      if (!entry?.tree || typeof entry.name !== 'string') continue
+      const workspace = createWorkspace(entry.name)
+      const panes = []
+      function restore(node, depth = 0) {
+        if (!node || depth > 100) return null
+        if (typeof node.hostId === 'string') {
+          const host = allHosts.find((item) => item.id === node.hostId && !item.disabled)
+          if (!host) return null
+          const pane = createPane(workspace, host)
+          panes.push(pane)
+          if (entry.active === node.pane) workspace.activePane = pane.id
+          return pane.frame
+        }
+        if (node.direction !== 'horizontal' && node.direction !== 'vertical') return null
+        const first = restore(node.first, depth + 1)
+        const second = restore(node.second, depth + 1)
+        return first && second ? window.shrimpWorkspace.restoreSplit(first, second, node.direction,
+          Number.isFinite(node.ratio) ? node.ratio : 50) : first || second
+      }
+      const content = restore(entry.tree)
+      if (!content) {
+        workspace.root.remove()
+        workspaces.pop()
+        continue
+      }
+      workspace.root.appendChild(content)
+      workspace.activePane ||= panes[0].id
+      for (const pane of panes) mountPane(pane)
+      if (entry.id === saved.selected) selected = workspace.activePane
+    }
+    if (['all', 'favorite', 'recent', 'monitor'].includes(saved.library)) showLibrary(saved.library)
+    if (selected) selectTerm(selected, false)
+    else showView()
+    workspaceReady = true
+    saveWorkspace()
+  } catch (error) { statusEl.textContent = error.message }
 }
 
 async function connectPane(pane, trustToken) {
@@ -204,6 +290,7 @@ function selectTerm(id, focus = true) {
   for (const item of workspaces) item.root.hidden = item !== activeWorkspace
   for (const other of tabs) other.frame.classList.toggle('active', other === pane)
   showView()
+  saveWorkspace()
   if (pane) {
     fitPane(pane)
     if (focus) pane.term.focus()
@@ -288,6 +375,7 @@ function moveTab(fromId, toId, after) {
   if (after) idx += 1
   workspaces.splice(idx, 0, item)
   renderTabRow()
+  saveWorkspace()
 }
 
 function closePanes(panes) {
@@ -322,6 +410,7 @@ function disposePane(pane) {
   else renderTabRow()
   renderHosts()
   updateMirrorMarks()
+  saveWorkspace()
 }
 
 window.st.onData(({ id, data }) => {
