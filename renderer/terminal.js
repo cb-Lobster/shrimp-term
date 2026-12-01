@@ -291,8 +291,9 @@ function moveTab(fromId, toId, after) {
 }
 
 function closePanes(panes) {
-  const running = panes.some((pane) => pane.agent?.convs?.some((conversation) =>
-    conversation.log?.some((item) => item.cls === 'task' && ['running', 'waiting'].includes(item.task?.status))))
+  const running = panes.some((pane) => pane.sessionId && pane.agent?.convs?.some((conversation) =>
+    conversation.log?.some((item) => item.task?.sessionId === pane.sessionId
+      && ['running', 'waiting'].includes(item.task.status))))
   const remove = () => { for (const pane of panes) disposePane(pane) }
   if (running) confirmDialog('关闭连接', '当前连接上的 Agent 命令会中断。', '关闭连接', remove)
   else remove()

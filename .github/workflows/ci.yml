@@ -2,17 +2,22 @@ name: ci
 
 on:
   push:
+    branches: ['**']
+    tags: ['v*']
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
-          node-version: "20"
+          node-version: "24"
 
       - name: 安装依赖
         run: npm ci --no-audit --no-fund
@@ -23,10 +28,10 @@ jobs:
   ssh-vim:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
-          node-version: "20"
+          node-version: "24"
       - name: 安装测试依赖
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
@@ -35,3 +40,45 @@ jobs:
           sudo mkdir -p /run/sshd
       - name: 验证 OpenSSH 与 Vim 通道隔离
         run: sudo "$(command -v node)" --test tests/openssh.test.js
+
+  windows-desktop:
+    needs: [check, ssh-vim]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+      - name: 核对发布标签与应用版本
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_NAME -cne "v$version") { throw '发布标签与 package.json 版本不一致' }
+      - run: npm ci --no-audit --no-fund
+      - run: npm run smoke
+      - name: 生成 Windows 安装包
+        if: github.event_name == 'push'
+        run: npm run dist -- --publish never
+      - uses: actions/upload-artifact@v6
+        if: github.event_name == 'push'
+        with:
+          name: ShrimpTerm-Windows-x64
+          path: dist/*Setup*.exe
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag' && github.event_name == 'push'
+    needs: windows-desktop
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: ShrimpTerm-Windows-x64
+          path: release
+      - name: 发布已通过检查的安装包
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes release/*.exe

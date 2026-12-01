@@ -197,6 +197,14 @@ function showView() {
 function updateHeads() {
   const t = tabById(activeId)
   el('subTarget').textContent = t ? t.name : '未连接'
+  const host = allHosts.find((item) => item.id === t?.hostId)
+  const fullAccess = !!t?.sessionId && host?.agentFullAccess === true && !host.disabled
+    && t.userTarget === ((host.user || 'ubuntu') + '@' + host.host + ':' + (host.port || 22))
+  const access = el('subAccess')
+  access.textContent = !t?.sessionId ? 'SSH 未连接' : fullAccess ? '完全访问' : '命令需确认'
+  access.dataset.fullAccess = String(fullAccess)
+  access.disabled = !host
+  el('subModel').textContent = hasApi() ? settings.agent.model || '' : ''
   el('subNew').title = t ? '新建 ' + t.name + ' 的对话' : '请先连接主机'
   const busy = !!t?.historyLoaded && busyConversations.has(activeConv(t))
   el('subSend').disabled = busy
@@ -222,6 +230,7 @@ async function loadHosts() {
 
   try { hostGroups = await window.st.groups() } catch (e) {}
   renderHosts()
+  updateHeads()
 }
 
 function renderHosts(resetLibrary = false) {
@@ -345,6 +354,7 @@ async function openDialog(host, quick = false, target = '') {
   el('fHost').value = host ? (host.host || '') : ''
   el('fPort').value = host ? String(host.port || 22) : '22'
   el('fUser').value = host ? (host.user || 'ubuntu') : 'ubuntu'
+  el('fAgentAccess').value = host?.agentFullAccess === true ? 'full' : 'confirm'
   el('fKey').value = host ? (host.key || '') : ''
   if (quick && target) {
     const connection = /^(?:ssh\s+)?(?:-p\s+(\d+)\s+)?(?:(\S+)@)?(\[[\da-f:]+\]|[\w.\-]+)(?::(\d+))?$/i.exec(target)
@@ -436,6 +446,7 @@ el('btnSave').onclick = async (connect) => {
     port: wantPort,
     user: wantUser,
     group: el('fGroup').value || '',
+    agentFullAccess: el('fAgentAccess').value === 'full',
   }
   if (pwd) { host.authType = 'password'; host.password = el('fPwd').value }
   else host.key = el('fKey').value.trim()
@@ -575,6 +586,11 @@ function fillMsg(node, cls, text) {
 // ---------------- per-session sub agent
 function renderSub() {
   const box = el('subLog')
+  const nearBottom = box.scrollHeight - box.clientHeight - box.scrollTop < 48
+  const previousScroll = box.scrollTop
+  const expanded = new Map([...box.querySelectorAll('details.inline-task')].map((item) => [
+    item.dataset.taskId, { open: item.open, status: item.dataset.status },
+  ]))
   box.replaceChildren()
   const t = tabById(activeId)
   if (!t || !t.historyLoaded) {
@@ -585,6 +601,8 @@ function renderSub() {
     return
   }
   const conv = activeConv(t)
+  const switched = box.dataset.conversationId !== conv.id
+  box.dataset.conversationId = conv.id
   if (!conv.log.length) {
     const d = document.createElement('div')
     d.className = 'msg intro'
@@ -593,7 +611,8 @@ function renderSub() {
   }
   for (const m of conv.log) {
     if (m.cls === 'task' && m.task) {
-      box.appendChild(renderInlineTask(m.task))
+      const previous = switched ? undefined : expanded.get(m.task.id)
+      box.appendChild(renderInlineTask(m.task, previous))
       continue
     }
     const d = document.createElement('div')
@@ -601,7 +620,7 @@ function renderSub() {
     fillMsg(d, m.cls, m.text)
     box.appendChild(d)
   }
-  box.scrollTop = box.scrollHeight
+  box.scrollTop = nearBottom || switched ? box.scrollHeight : previousScroll
 }
 
 async function askSub() {
@@ -623,6 +642,7 @@ async function askSub() {
   conv.log.push(thinking)
   updateHeads()
   renderSub()
+  el('subLog').scrollTop = el('subLog').scrollHeight
   pane.term.focus()
 
   try {
@@ -660,40 +680,46 @@ const taskLabels = {
   cancelled: '已取消', timeout: '超时', unknown: '结果未知',
 }
 
-function renderInlineTask(task) {
-  const card = document.createElement('section')
+function renderInlineTask(task, previous) {
+  const card = document.createElement('details')
   card.className = 'inline-task'
+  card.dataset.taskId = task.id
   card.dataset.status = task.status
-  const heading = document.createElement('div')
-  heading.className = 'inline-task-head'
-  const title = document.createElement('span')
-  title.textContent = task.note || 'Agent 命令'
+  card.open = previous && previous.status !== 'waiting' ? previous.open : task.status === 'waiting'
+  const heading = document.createElement('summary')
+  const title = document.createElement('code')
+  title.textContent = '$ ' + task.command
+  title.title = task.command
   const state = document.createElement('span')
   state.dataset.status = task.status
   state.textContent = taskLabels[task.status] || task.status
   heading.append(title, state)
   card.appendChild(heading)
 
+  const details = document.createElement('div')
+  details.className = 'inline-task-details'
   const target = document.createElement('p')
   target.className = 'inline-task-target'
-  target.textContent = task.target || ''
-  card.appendChild(target)
-
-  const details = document.createElement('details')
-  details.className = 'inline-task-details'
-  details.open = task.status === 'waiting'
-  const summary = document.createElement('summary')
-  summary.textContent = '命令与执行结果'
-  details.appendChild(summary)
+  target.textContent = [task.target, task.note].filter(Boolean).join(' · ')
+  details.appendChild(target)
   const command = document.createElement('pre')
   command.textContent = '$ ' + task.command
   details.appendChild(command)
 
-  for (const [label, output] of [['输出', task.stdout], ['错误输出', task.stderr], ['状态', task.error]]) {
+  const outputs = [
+    ['标准输出', task.stdout, task.stdoutTruncated],
+    ['错误输出', task.stderr, task.stderrTruncated],
+    ['执行状态', task.error, false],
+  ]
+  for (const [label, output, truncated] of outputs) {
     if (!output) continue
-    const row = document.createElement('p')
+    const row = document.createElement('div')
     row.className = 'inline-task-output'
-    row.textContent = label + ' · ' + output
+    const heading = document.createElement('p')
+    heading.textContent = label + (truncated ? ' · 内容过长，以下为保留片段' : '')
+    const content = document.createElement('pre')
+    content.textContent = output
+    row.append(heading, content)
     details.appendChild(row)
   }
   card.appendChild(details)
@@ -718,7 +744,7 @@ function renderInlineTask(task) {
       try { await window.st.cancelTask(task.id) } catch (error) { statusEl.textContent = error.message }
     }
     actions.appendChild(cancel)
-    card.appendChild(actions)
+    details.appendChild(actions)
   }
   return card
 }
@@ -769,8 +795,6 @@ function openGlobal(tab) {
   el('gKey').value = ''
   el('gKey').placeholder = a.configured ? '留空保留已保存的密钥' : 'API Key'
   el('gModel').value = a.model || ''
-  el('gFullAccess').checked = settings.agentFullAccess === true
-  el('gFullAccessState').textContent = settings.agentFullAccess === true ? '已开启 · 直接执行命令' : '关闭 · 执行前确认'
   el('gMsg').textContent = ''
   el('gMsg').style.color = ''
   setGlobalTab(tab || 'appear')
@@ -782,9 +806,6 @@ function setGlobalTab(name) {
   document.querySelectorAll('#gset .tp').forEach((t) => t.classList.toggle('active', t.id === 'tp-' + name))
 }
 document.querySelectorAll('#gset .ni').forEach((n) => { n.onclick = () => setGlobalTab(n.dataset.tab) })
-el('gFullAccess').onchange = () => {
-  el('gFullAccessState').textContent = el('gFullAccess').checked ? '已开启 · 直接执行命令' : '关闭 · 执行前确认'
-}
 el('gTheme').querySelectorAll('button').forEach((b) => {
   b.onclick = () => {
     settings.theme = b.dataset.v
@@ -825,7 +846,6 @@ el('gSave').onclick = async () => {
     model: el('gModel').value.trim() || 'deepseek-flash',
   }
   settings.encoding = el('gEnc').value || 'utf-8'
-  settings.agentFullAccess = el('gFullAccess').checked
   try { settings = await window.st.saveSettings(settings) } catch (e) {
     el('gMsg').style.color = 'var(--warn)'
     el('gMsg').textContent = '保存失败: ' + (e && e.message ? e.message : e)
@@ -850,7 +870,12 @@ function setPanelVisible(visible) {
 function setRightVisible(visible) {
   el('right').classList.toggle('hidden', !visible)
   el('btnSubToggle').classList.toggle('on', visible)
+  el('btnSubToggle').setAttribute('aria-expanded', String(visible))
   if (visible && !el('filesPanel').hidden) setFilesVisible(false)
+}
+el('subAccess').onclick = () => {
+  const host = allHosts.find((item) => item.id === tabById(activeId)?.hostId)
+  if (host) void openDialog(host)
 }
 el('panelHide').onclick = () => setPanelVisible(false)
 
@@ -977,7 +1002,7 @@ async function cloneHost(host) {
   let cname = (host.name || host.id) + ' \u526f\u672c'
   let k = 2
   while (taken(cname)) { cname = (host.name || host.id) + ' \u526f\u672c (' + k + ')'; k++ }
-  const copy = Object.assign({}, host, { id: base + '-' + n, name: cname })
+  const copy = Object.assign({}, host, { id: base + '-' + n, name: cname, agentFullAccess: false })
   delete copy.disabled
   if (host.hasPassword) { copy.authType = 'password'; copy.cloneFrom = host.id; delete copy.key }
   await window.st.saveHost(copy)

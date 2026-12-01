@@ -5,11 +5,12 @@
 // 实现方式：自己启动 Electron（--remote-debugging-port），再用 CDP 接管窗口。
 // 不用 playwright 的 electron 启动器——它与本项目的 preload/主进程注入方式冲突。
 //
-// 依赖主进程测试接缝（SHRIMP_SMOKE=1）：假 SSH 会话 + 假模型回复，
-// 所以不需要真实服务器与 API Key；数据目录用临时目录，不碰真实配置。
+// 使用假 SSH 会话与本地模型替身，走真实的模型工具调用与回复流程。
 
 import { chromium } from 'playwright-core'
 import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -17,6 +18,48 @@ import path from 'node:path'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const PORT = 9333
+const SERVICE_COMMAND = 'systemctl list-units --type=service --state=running --no-pager'
+
+const model = createServer(async (request, response) => {
+  try {
+    const chunks = []
+    for await (const chunk of request) chunks.push(chunk)
+    const { messages } = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    const last = messages.at(-1)
+    const question = messages.findLast((message) => message.role === 'user').content
+    let message = { content: '（冒烟固定回复）收到：' + question }
+    if (last.role === 'tool') {
+      const result = JSON.parse(last.content)
+      if (result.status === 'cancelled') {
+        message = { content: '已取消本次查询。' }
+      } else if (result.status !== 'succeeded') {
+        throw new Error('未收到成功的命令结果')
+      } else if (question === '查询磁盘') {
+        message = { content: '根分区检查已完成。' + result.stdout }
+      } else {
+        const count = result.stdout.split('\n').filter((line) => line.includes(' loaded active running ')).length
+        if (count !== 32) throw new Error('模型未收到完整的测试清单')
+        message = { content: '当前有 **' + count + ' 个**运行中的服务。网络服务包括 SSH 和 Nginx，Docker 管理容器，Cron 负责定时任务。' }
+      }
+    } else if (question === '查询磁盘' || question === '查询服务') {
+      const disk = question === '查询磁盘'
+      message = { tool_calls: [{
+        id: 'inspect-1',
+        type: 'function',
+        function: disk
+          ? { name: 'inspect_host', arguments: JSON.stringify({ query: 'disk' }) }
+          : { name: 'propose_command', arguments: JSON.stringify({ command: SERVICE_COMMAND, note: '列出运行中的服务' }) },
+      }] }
+    }
+    response.setHeader('Content-Type', 'application/json')
+    response.end(JSON.stringify({ choices: [{ message }] }))
+  } catch (error) {
+    response.writeHead(500)
+    response.end(error.message)
+  }
+})
+model.listen(0, '127.0.0.1')
+await once(model, 'listening')
 
 let pass = 0
 let fail = 0
@@ -40,6 +83,7 @@ async function waitFor(fn, desc, timeout = 8000) {
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shrimp-smoke-'))
 fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({
   onboarded: true, theme: 'dark', terminal: 'dark', fontSize: 12.5,
+  agentFullAccess: true, // 旧版全局授权在升级后不应生效。
   agent: { baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'smoke-key', model: 'smoke' },
 }, null, 2))
 fs.writeFileSync(path.join(dataDir, 'hosts.json'), JSON.stringify({
@@ -61,7 +105,10 @@ const executable = process.env.SHRIMP_SMOKE_PACKAGED || electron
 const launchArgs = process.env.SHRIMP_SMOKE_PACKAGED ? [] : ['.']
 
 function launchElectron() {
-  const env = { ...process.env, SHRIMP_SMOKE: '1', SHRIMP_DATA_DIR: dataDir, SHRIMP_SMOKE_OFFSCREEN: '1' }
+  const env = {
+    ...process.env, SHRIMP_SMOKE: '1', SHRIMP_DATA_DIR: dataDir, SHRIMP_SMOKE_OFFSCREEN: '1',
+    SHRIMP_SMOKE_MODEL_URL: 'http://127.0.0.1:' + model.address().port + '/v1',
+  }
   delete env.ELECTRON_RUN_AS_NODE
   const child = spawn(executable, [...launchArgs, '--remote-debugging-port=' + PORT, '--user-data-dir=' + path.join(dataDir, 'chromium')], {
     cwd: ROOT, env, stdio: 'ignore', windowsHide: true,
@@ -98,9 +145,10 @@ async function connectHost(page) {
 }
 
 async function ask(page, text) {
+  const previousReplies = await page.locator('#subLog .msg.bot').count()
   await page.fill('#subInput', text)
   await page.click('#subSend')
-  await waitFor(async () => (await page.locator('#subLog .msg.bot').count()) > 0, '助手回复出现')
+  await waitFor(async () => (await page.locator('#subLog .msg.bot').count()) > previousReplies, '助手回复出现')
 }
 
 async function openHistory(page) {
@@ -159,14 +207,50 @@ async function main() {
     await page.fill('#subInput', '查询磁盘')
     await page.click('#subSend')
     await page.locator('#subHide').click()
-    await page.waitForTimeout(200)
     await page.locator('#btnSubToggle').click()
     await waitFor(async () => page.locator('#subLog .inline-task[data-status="succeeded"]').count(), '对话内命令已完成')
+    await waitFor(async () => (await page.locator('#subLog .msg.bot').last().textContent()).includes('根分区检查已完成'), '模型总结出现')
     const answer = await page.locator('#subLog .msg.bot').last().textContent()
     if (!answer?.includes('根分区检查已完成')) throw new Error('助手没有用自然语言总结命令结果: ' + answer)
     if ((await page.locator('.xterm-rows').textContent()).includes('df -h')) throw new Error('后台命令出现在前台终端')
     if (!(await page.locator('#subLog .inline-task').textContent()).includes('smoke-output-ok')) throw new Error('缺少对话内命令输出')
     if (await page.locator('#taskButton, #taskPanel').count()) throw new Error('独立后台任务入口仍存在')
+    await page.locator('#subHide').click()
+  })
+
+  await check('长清单交回模型总结，原始输出默认折叠', async () => {
+    await page.locator('#btnSubToggle').click()
+    await page.fill('#subInput', '查询服务')
+    await page.click('#subSend')
+    const pending = page.locator('#subLog .inline-task[data-status="waiting"]')
+    await pending.getByRole('button', { name: '确认执行' }).click()
+    const card = page.locator('#subLog .inline-task', { hasText: SERVICE_COMMAND }).last()
+    await waitFor(async () => (await page.locator('#subLog .msg.bot').last().textContent()).includes('32 个'), '模型根据输出汇总服务')
+    if (await card.evaluate((item) => item.open)) throw new Error('已完成的命令未折叠')
+    if ((await page.locator('#subLog .msg.bot').last().textContent()).includes('fixture-28')) throw new Error('摘要包含原始清单')
+    await card.locator('summary').click()
+    const output = await card.locator('.inline-task-output pre').textContent()
+    if (output.split('\n').length !== 32 || !output.includes('fixture-28.service')) throw new Error('折叠卡片未保留完整输出')
+    await card.locator('summary').click()
+  })
+
+  await check('当前主机权限保存后即时生效', async () => {
+    const permission = page.locator('#subAccess')
+    if (await permission.textContent() !== '命令需确认') throw new Error('旧全局授权仍在生效')
+    await permission.click()
+    await page.selectOption('#fAgentAccess', 'full')
+    await page.click('#btnSave')
+    await waitFor(async () => (await permission.textContent()) === '完全访问', '显示当前主机权限')
+    await ask(page, '查询服务')
+    if (await page.locator('#subLog .inline-task[data-status="waiting"]').count()) throw new Error('该主机仍有待确认命令')
+    await permission.click()
+    await page.selectOption('#fAgentAccess', 'confirm')
+    await page.click('#btnSave')
+    await waitFor(async () => (await permission.textContent()) === '命令需确认', '撤销当前主机完全访问')
+    await page.fill('#subInput', '查询服务')
+    await page.click('#subSend')
+    await page.locator('#subLog .inline-task[data-status="waiting"]').getByRole('button', { name: '取消' }).click()
+    await waitFor(async () => (await page.locator('#subLog .msg.bot').last().textContent()).includes('已取消'), '取消结果返回模型')
     await page.locator('#subHide').click()
   })
 
